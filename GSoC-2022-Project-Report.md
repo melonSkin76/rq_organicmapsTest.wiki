@@ -55,3 +55,8 @@ Why we are making the EdgeEstimator to hold the state of current avoid routing o
 Why we are only considering the during the number of toll charges in case the cost of one toll road can be higher than multiple toll roads combined? Well, this issue has been [discussed before](https://github.com/organicmaps/organicmaps/issues/1236). Different countries have different regulations and we have not come up with a universal idea especially when OSM may not even have the corresponding data.
 ### Future Improvements
 As you can see in the earlier section, the "extra weight" value we added to the road to avoid is quite arbitrary: "24 * 60 * 60" -- the time of a day. The logic behind this is straightforward: we are trying to make the weight of roads to avoid "large." But how large? This is probably a question worth further discussions. Maybe we can some dynamic road condition analyses mechanisms here so different roads to avoid have different weights.
+
+## Feature 2: The Routing Strategy Feature and Shortest Path
+### Problem
+As stated in the project idea: "The primary limitation of Organic Maps is that only one route variant can be provided by the planner." So, apart from building the fastest route, we also need to have some other routing strategies. The easiest one is "shortest path."
+### Solution
