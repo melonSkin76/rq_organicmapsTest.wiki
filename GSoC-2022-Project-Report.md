@@ -60,3 +60,66 @@ As you can see in the earlier section, the "extra weight" value we added to the 
 ### Problem
 As stated in the project idea: "The primary limitation of Organic Maps is that only one route variant can be provided by the planner." So, apart from building the fastest route, we also need to have some other routing strategies. The easiest one is "shortest path."
 ### Solution
+So, how did we enable the the routing strategy feature? Our solution is pretty much the same as enabling the avoid routing options -- we added a routing strategy "state" for EdgeEstimator, which is a new member variable "Strategy m_strategy." And "Strategy" is a newly defined enumeration class similar to the Road class in routing_options.hpp. Just like the avoid routing options mentioned previously, the initialization of routing strategy is finished before the routing process begins in async_router.cpp:
+
+```
+EdgeEstimator::Strategy routingStrategy = EdgeEstimator::LoadRoutingStrategyFromSettings();
+router->SetEstimatorStrategy(routingStrategy);
+```
+
+where methods like "SetEstimatorStrategy()" are also added to IndexRouter class for strategy related operations. Moreover, we also added methods "LoadRoutingStrategyFromSettings()" and "SaveRoutingStrategyToSettings()" which mimic the operations of "LoadRoutingStrategyFromSettings()" and "SaveRoutingStrategyToSettings()" in EdgeEstimator.
+
+As for the implementation of shortest path strategy, our solution is also very straightforward -- eliminate all the extra weight and penalties   in weight calculation and make the estimated time proportional with the distance of traveling. Through observations of the original segment weight calculations, we found out that all the extra weight (except those added later for avoid options) are added in CalcClimbSegment() in edge_estimator.cpp. So, we inserted two conditional statements into double CalcClimbSegment():
+
+```
+  if (strategy == EdgeEstimator::Strategy::Shortest && purpose == EdgeEstimator::Purpose::Weight)
+  {
+    speedMpS = 1.0;
+  }
+  CHECK_GREATER(speedMpS, 0.0, ("from:", from.GetLatLon(), "to:", to.GetLatLon(), "speed:", speed));
+  double const timeSec = distance / speedMpS;
+
+  if (base::AlmostEqualAbs(distance, 0.0, 0.1) || strategy == EdgeEstimator::Strategy::Shortest)
+    return timeSec;
+```
+
+So, if we have "strategy == EdgeEstimator::Strategy::Shortest" when calculating the segment weight, then the return value of CalcClimbSegment() is simply the distance of road divided by 1.0, making the segment weight proportional with the distance of the road.
+
+Furthermore, we also dismissed the penalty calculations (which is different from weight calculations) in "RouteWeight IndexGraph::CalculateEdgeWeight()" in index_graph.cpp:
+
+```
+RouteWeight IndexGraph::CalculateEdgeWeight(EdgeEstimator::Purpose purpose, bool isOutgoing,
+                                            Segment const & from, Segment const & to,
+                                            std::optional<RouteWeight const> const & prevWeight) const
+{
+  auto const & segment = isOutgoing ? to : from;
+  auto const & road = GetRoadGeometry(segment.GetFeatureId());
+
+  auto const weight = RouteWeight(m_estimator->CalcSegmentWeight(segment, road, purpose));
+
+  if (purpose == EdgeEstimator::Purpose::Weight)
+  {
+    if(m_estimator->GetStrategy() == EdgeEstimator::Strategy::Shortest)
+    {
+      return weight;
+    }
+  }
+
+  auto const penalties = GetPenalties(purpose, isOutgoing ? from : to, isOutgoing ? to : from, prevWeight);
+
+  return weight + penalties;
+}
+```
+
+As a result, "GetPenalties" will not be called after weight calculations if we have the shortest path strategy.<br/><br/>
+<img width="877" alt="original_short" src="https://user-images.githubusercontent.com/53326572/190360264-eaec2607-7b3d-453a-893a-d479734c27c8.png"><br/>
+One example of a "fastest" route in Hong Kong. As you can see in the figure above, the planner tries to make the route go along as many "primary" roads as possible. This strategy takes some detours but the ETA is shorter due to the fact that primary roads have higher speed limit.<br/><br/>
+<img width="1008" alt="new_short" src="https://user-images.githubusercontent.com/53326572/190361307-1fd9b50c-695c-4822-a759-be28d70e2b66.png"><br/>
+With "shortest" strategy enabled, as you can see in the figure above, the planner made a significantly shorted route. But now that we are having more "secondary" roads along the way, the ETA tends to be longer than the previous strategy.
+### Rationale
+The author thinks most of the controversial problems have been discussed earlier in the Solution section. If you have any other problems in this regard, please contact the author.
+### Future Improvements
+When the router is trying to evaluate which road to pick for the route, it seems right now we have two values to support the evaluation -- "weight" and "Penalty." However, the boundary between the two is not very clear from the author's perspective. We have been struggling with which value we should change we implementing avoid routing options and new strategies. "Weight" seems to account for the calculations of climbing penalties of some vehicles, while "Penalty" is responsible for U turns, ferries, and some other malicious factors. Nevertheless, there is no clear definition of the two so far. So, maybe in the future we can re-organize the calculations for weight and penalties so that the route planning process is more efficient and is easier to understand.
+## Feature 3: Turns Check and the Fewer Turns Strategy
+
+
