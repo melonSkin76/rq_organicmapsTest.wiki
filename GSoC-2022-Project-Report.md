@@ -121,5 +121,152 @@ The author thinks most of the controversial problems have been discussed earlier
 ### Future Improvements
 When the router is trying to evaluate which road to pick for the route, it seems right now we have two values to support the evaluation -- "weight" and "Penalty." However, the boundary between the two is not very clear from the author's perspective. We have been struggling with which value we should change we implementing avoid routing options and new strategies. "Weight" seems to account for the calculations of climbing penalties of some vehicles, while "Penalty" is responsible for U turns, ferries, and some other malicious factors. Nevertheless, there is no clear definition of the two so far. So, maybe in the future we can re-organize the calculations for weight and penalties so that the route planning process is more efficient and is easier to understand.
 ## Feature 3: Turns Check and the Fewer Turns Strategy
+### Problem
+Taking turns takes time, especially for cars. However, our current implementation does not have a complete mechanism for calculating the penalties of taking turns (We do have U-turn checks and penalties implemented, but we do not have those for normal turns). Besides, "fewer turns" routing strategy is frequently requested by the users. So, it is necessary to implement the functions of:
+1. checking whether there is a turn
+2. calculating the cost of taking the turn
+### Solution
+How did we implement the function of checking whether there is a turn? We found out that there has already been a similar U-turn checking function in the code base (index_graph.cpp):
 
+```
+bool IsUTurn(Segment const & u, Segment const & v)
+{
+  return u.GetFeatureId() == v.GetFeatureId() && u.GetSegmentIdx() == v.GetSegmentIdx() &&
+         u.IsForward() != v.IsForward();
+}
+```
 
+Then, we mimicked the style of this U-turn-checking function and made a common turns check function that is slightly more complicated:
+
+```
+bool IndexGraph::IsTurn(Segment const & u, Segment const & v) const
+{
+  // Boundary check for segmentIdx
+  if (u.GetSegmentIdx() == 0 && !(u.IsForward()))
+  {
+    return false;
+  }
+
+  if (v.GetSegmentIdx() == 0 && !(v.IsForward()))
+  {
+    return false;
+  }
+
+  auto geoU = GetRoadGeometry(u.GetFeatureId());
+  auto startPointU = geoU.GetPoint(u.GetSegmentIdx());
+  auto endPointU = geoU.GetPoint(u.IsForward() ? u.GetSegmentIdx() + 1: u.GetSegmentIdx() - 1);
+
+  auto geoV = GetRoadGeometry(v.GetFeatureId());
+  auto startPointV = geoV.GetPoint(v.GetSegmentIdx());
+  auto endPointV = geoV.GetPoint(v.IsForward() ? v.GetSegmentIdx() + 1: v.GetSegmentIdx() - 1);
+
+  if (!(endPointU == startPointV))
+  {
+    return false;
+  }
+
+  double vectorU[2] = {endPointU.m_lat - startPointU.m_lat, endPointU.m_lon - startPointU.m_lon};
+  double vectorV[2] = {endPointV.m_lat - startPointV.m_lat, endPointV.m_lon - startPointV.m_lon};
+
+  //dot product
+  double dot = vectorU[0] * vectorV[0] + vectorU[1] * vectorV[1];
+
+  //determinant
+  double det = vectorU[0] * vectorV[1] - vectorU[1] * vectorV[0];
+
+  //calculate the angle
+  double angle = atan2(det, dot);
+
+  //convert to degree value
+  angle = angle * 180 / 3.141592;
+
+  if (abs(angle) >= 15)
+  {
+    return true;
+  }
+  else
+  {
+    return false;
+  }
+}
+```
+
+A brief explanation of the turn checking process: First, we fetch the latitude and longitude of the starting/ending points of segments u(from) and v(to). Second, using the coordinates of the 4 points, we calculate the vectors of segment u and segment v. Afterwards, we can calculate the dot product and the determinant of the two vectors. Then, the angle between the two vectors can be calculated by taking arctan (check [this](https://stackoverflow.com/questions/14066933/direct-way-of-computing-clockwise-angle-between-2-vectors) for references). Last but not least, we check the size of the angle to determine whether we are taking turns between the segments u and v.<br/><br/>
+
+How do we calculate the penalties of taking these turns after finding them? We also implemented this in the same way as adding penalties to U-turns. In IndexGraph::GetPenalties(), previously we have:
+
+```
+  double weightPenalty = 0.0;
+  if (IsUTurn(u, v))
+    weightPenalty += m_estimator->GetUTurnPenalty(purpose);
+```
+
+Now we added a new conditional statement after this:
+
+```
+double weightPenalty = 0.0;
+  if (IsUTurn(u, v))
+    weightPenalty += m_estimator->GetUTurnPenalty(purpose);
+
+  if (IsTurn(u, v))
+    weightPenalty += m_estimator->GetTurnPenalty(purpose);
+```
+
+where GetTurnPenalty is implemented for all child classes of EdgeEstimator. Below is an example from CarEstimator:
+
+```
+double CarEstimator::GetTurnPenalty(Purpose purpose) const
+{
+  if (purpose == EdgeEstimator::Purpose::Weight)
+  {
+    if (this->GetStrategy() == EdgeEstimator::Strategy::FewerTurns)
+    {
+      return 60 * 60;
+    }
+  }
+  return 0.0;
+}
+```
+
+Here is a simple comparison between the newly implemented "fewer turns" routing strategy with the original "fastest" routing strategy:<br/>
+<img width="808" alt="original_turns" src="https://user-images.githubusercontent.com/53326572/190901326-868cddc5-3a90-4435-9b91-c573d97ffffb.png"><br/>
+The figure above shows a common fastest route in Hong Kong.<br/><br/>
+<img width="999" alt="new_turns" src="https://user-images.githubusercontent.com/53326572/190901376-b9aea078-cb32-4464-841b-a3028dc4de41.png"><br/>
+When "fewer turns" strategy enabled, as we can see in the figure above, the router makes the route dramatically "straighter." But the new route is also longer due to the detours.
+### Rationale
+You may have noticed this in the very beginning of the code of IndexGraph::IsTurn(): Why we are doing boundary checks before all the turn calculations? The reason behind this is that, in some situations, though very rare, a segment goes backwards AND has ID = 0, making it impossible to get the valid end point coordinates due to negative overflows. Therefore, we need to make sure that the calculations would proceed without this problem.
+
+Another issue is that, since we already have a "IsTurn()" function that may cover the situations of "IsUTurn()," why don't we delete the "IsUTurn()" and it's usages? This is because "IsTurn()" does not exactly covers "IsUTurn()." If you check the code of "IsUTurn()" carefully you will find out that it works in a different way: it checks whether we are moving on the same "edge" in opposite directions. Moreover, IsUTurn() seems to be used by a variety of other functionalities outside this project. Deleting it may cause unexpected troubles. Meanwhile, keeping IsUTurn may also benefit the route building to some extent -- we are adding "double penalties" to U-turns compared with normal turns. So, the router may not try to take more time-consuming U-turns to avoid normal turns.
+### Future Improvements
+One simple and meaningful improvement is to specify the "turns" into "left turns" and "right turns." This can be done by modify the angle judgement part in "IsTurn":
+
+```
+  if (abs(angle) >= 15)
+  {
+    return true;
+  }
+  else
+  {
+    return false;
+  }
+```
+
+We can change it to something like this:
+
+```
+  if (angle > 0)
+  {
+    // right turn
+  }
+  else
+  {
+    // left turn
+  }
+```
+
+This is true because the return value of atan2() in <cmath> is of range [-pi, +pi]. After converting the radians to degrees we have
+-180 <= angle <= 180
+
+In the meantime, how we determine there is an angle can also be improved. Currently, we are simply comparing the angle with 15 degree. But in real life this can be complicated (imagine a crooked road with no crossings has a 30 degree angle). So, maybe in the future we can implement a dynamic turn judging mechanism which decides whether there is a turn by analyzing more road geometry data.
+
+The penalty value for taking turns is another very interesting topic. As showed in the previous section, we are using "60 * 60" for the turns penalty in case we have fewer turns strategy enabled. We set it to be this value because we would like to prioritize the avoid routing options over routing strategies (24 * 60 * 60 additional weight for roads to avoid). But apparently we can make the penalty values better-designed by taking the specific road condition into calculation.
